@@ -15,7 +15,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: desktop-staged-qualification
+  group: desktop-staged-qualification-0234-macos15
   cancel-in-progress: false
 jobs:
   installer:
@@ -25,11 +25,8 @@ jobs:
       matrix:
         include:
           - platform: mac
-            os: macos-26
+            os: macos-15
             file: Growthub-Desktop-mac-arm64.dmg
-          - platform: windows
-            os: windows-latest
-            file: Growthub-Desktop-win-x64.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:
