@@ -1,0 +1,59 @@
+name: Verify and publish Desktop 0.2.249
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: read
+concurrency: desktop-249-promotion
+jobs:
+  promote:
+    if: github.repository == 'Growthub-OS/growthub-desktop' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GH_REPO: Growthub-OS/growthub-desktop
+      SOURCE: b64e1b15c4ed0373436ed391aa62b38bcc82eb44
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate receipts and full downloads with existing publisher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/$GH_REPO/actions/runs/49829631167/jobs | jq -e '(.jobs|length)==2 and all(.jobs[]; .conclusion=="success")' >/dev/null
+          gh release view v0.2.249 --json isDraft,body,assets | jq -e '.isDraft and (.body|contains(env.SOURCE)) and all(.assets[]; .name!="provider-input.tgz")' >/dev/null
+          mkdir stage
+          gh release download v0.2.249 -p 'release-verification-tools.tgz' -p '*.installer-smoke.json'
+          echo '2cba9cff67462c53b70ad8c822dcc93e956e38043d56576687b4ecf91ab29b2d  release-verification-tools.tgz' | sha256sum -c -
+          tar -xzf release-verification-tools.tgz public-release.mjs
+          for platform in mac windows; do
+            jq -e --arg p "$platform" '.sourceCommit==env.SOURCE and .version=="0.2.249" and .platform==$p and .installation=="observed-pass" and (if $p=="mac" then .normalEntryProcess=="observed-pass" else .normalEntry=="observed-pass" and .renderedSignIn=="observed-pass" end)' "$platform.installer-smoke.json" >/dev/null
+          done
+          gh release download v0.2.249 -D stage -p '*.receipt.json' -p '*.dmg' -p '*.exe'
+          echo '790efff9c0f354537ea628b22d4db85c2aa1d0ef7415d171e6b1a5ac551dcca6  stage/Growthub-Desktop-mac-arm64.dmg' | sha256sum -c -
+          echo '5ec6d56f45319b993098411fb4d7f634afd09877bf6816d50ce36b05754e91a9  stage/Growthub-Desktop-win-x64.exe' | sha256sum -c -
+          gh release delete-asset v0.2.249 release-verification-tools.tgz --yes
+          node --input-type=module <<'NODE'
+          import {publish} from './public-release.mjs'
+          import {execFileSync} from 'node:child_process'
+          import {setTimeout as delay} from 'node:timers/promises'
+          const gh=args=>execFileSync('gh',args,{encoding:'utf8'})
+          await publish('stage','0.2.249',process.env.SOURCE,{
+            gh, fetch, beforePromote:async sha=>{
+              if (sha!==process.env.SOURCE) throw Error('Different source')
+              const tag='v0.2.249'
+              gh(['release','edit',tag,'--title','Growthub Desktop 0.2.249 · Verifying source '+process.env.GITHUB_RUN_ID])
+              for(let n=0;n<80;n++){
+                await delay(5000)
+                const r=JSON.parse(gh(['release','view',tag,'--json','name,body,isPrerelease,isDraft']))
+                if(r.isDraft||!r.isPrerelease||!r.body.includes('Source commit: '+sha))throw Error('Release changed')
+                if(r.name==='Growthub Desktop 0.2.249'){
+                  if(gh(['api','repos/'+process.env.GH_REPO+'/releases/latest','--jq','.tag_name']).trim()!=='v0.2.248')throw Error('Stable moved')
+                  return
+                }
+              }
+              throw Error('Source confirmation not received')
+            }
+          })
+          NODE
