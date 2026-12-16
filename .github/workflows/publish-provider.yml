@@ -21,7 +21,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api repos/$GH_REPO/actions/runs/49829631167/jobs | jq -e '(.jobs|length)==2 and all(.jobs[]; .conclusion=="success")' >/dev/null
+          gh api repos/$GH_REPO/actions/runs/49831621708/jobs | jq -e '(.jobs|length)==2 and all(.jobs[]; .conclusion=="success")' >/dev/null
           gh release view v0.2.249 --json isDraft,body,assets | jq -e '.isDraft and (.body|contains(env.SOURCE)) and all(.assets[]; .name!="provider-input.tgz")' >/dev/null
           mkdir stage
           gh release download v0.2.249 -p 'release-verification-tools.tgz' -p '*.installer-smoke.json'
