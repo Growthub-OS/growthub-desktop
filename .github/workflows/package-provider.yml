@@ -1,0 +1,82 @@
+name: Package Desktop provider update
+run-name: Package Desktop 0.2.249 from verified 0.2.248
+on:
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: SHA256 of approved packaging input
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency: package-desktop-0-2-249
+jobs:
+  package:
+    if: github.repository == 'Growthub-OS/growthub-desktop' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 24
+    env:
+      GH_REPO: Growthub-OS/growthub-desktop
+      GROWTHUB_DESKTOP_VERSION: 0.2.249
+      GROWTHUB_DESKTOP_BUILD_COMMIT: b64e1b15c4ed0373436ed391aa62b38bcc82eb44
+      GROWTHUB_DESKTOP_RELEASE: '0'
+      GROWTHUB_DESKTOP_URL: https://www.growthub.ai/dashboard/workflow/chat?project=inbox
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify candidate identity and pinned base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_HASH: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$INPUT_HASH" =~ ^[a-f0-9]{64}$ ]]
+          test "$(uname -m)" = arm64
+          gh release view v0.2.249 --json isDraft,body | jq -e '.isDraft and (.body | contains("Source commit: "+env.GROWTHUB_DESKTOP_BUILD_COMMIT))' >/dev/null
+          gh release download v0.2.249 -p provider-input.tgz
+          echo "$INPUT_HASH  provider-input.tgz" | shasum -a 256 -c -
+          gh release download v0.2.248 -p Growthub-Desktop-mac-arm64.dmg
+          echo '5f7711c144dc8c7b15e892a2ef91a7dc7c1d714f3bb57099372cb917e872a019  Growthub-Desktop-mac-arm64.dmg' | shasum -a 256 -c -
+      - name: Reuse verified unchanged Desktop resources and package both targets
+        run: |
+          set -euo pipefail
+          tar xzf provider-input.tgz
+          root="$PWD"
+          mkdir -p base stage
+          hdiutil attach Growthub-Desktop-mac-arm64.dmg -readonly -nobrowse -mountpoint "$root/base"
+          trap 'hdiutil detach "$root/base"' EXIT
+          codesign --verify --deep --strict base/Growthub.app
+          export NATIVE="$root/base/Growthub.app/Contents/Resources"
+          (cd verify && npm ci --ignore-scripts --no-audit --no-fund)
+          node verify/public-release.mjs inspect "$NATIVE" 0.2.248 5afcc39c92fc27ebbc18c66d8b60c39ad1b39906
+          node -e 'require("./verify/node_modules/@electron/asar").extractAll(process.env.NATIVE+"/app.asar","base-app")'
+          cp -R base-app/dist base-app/dist-electron pack/
+          cp claude-provider-host.mjs pack/dist/providers/
+          node --check pack/dist/providers/claude-provider-host.mjs
+          for f in growthub-ax growthub-phone connected-phone-LICENSE.txt connected-phone-build.json; do rm -f "pack/dist/providers/$f"; done
+          cd pack
+          npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+          node scripts/prepare-terminal-native.mjs
+          GROWTHUB_DESKTOP_CONNECTED_PHONES=0 node node_modules/electron-builder/cli.js --config electron-builder.config.cjs --win nsis --x64 --publish never "-c.directories.output=$root/windows"
+          for f in growthub-ax growthub-phone connected-phone-LICENSE.txt connected-phone-build.json; do cp -p "$NATIVE/app.asar.unpacked/dist/providers/$f" dist/providers/; done
+          cp -R "$NATIVE/phone-tools" dist/
+          GROWTHUB_DESKTOP_CONNECTED_PHONES=1 node node_modules/electron-builder/cli.js --config electron-builder.config.cjs --mac dmg --arm64 --publish never "-c.directories.output=$root/mac"
+          cd "$root"
+          for resources in windows/win-unpacked/resources mac/mac-arm64/Growthub.app/Contents/Resources; do
+            node verify/public-release.mjs inspect "$resources" 0.2.249 "$GROWTHUB_DESKTOP_BUILD_COMMIT"
+            cmp claude-provider-host.mjs "$resources/app.asar.unpacked/dist/providers/claude-provider-host.mjs"
+          done
+          for platform in windows mac; do
+            file=Growthub-Desktop-win-x64.exe
+            if [ "$platform" = mac ]; then file=Growthub-Desktop-mac-arm64.dmg; fi
+            cp "$platform/$file" stage/
+            node verify/public-release.mjs receipt "$platform" "stage/$file" 0.2.249 "$GROWTHUB_DESKTOP_BUILD_COMMIT" "stage/$platform.receipt.json"
+          done
+      - name: Stage only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v0.2.249 --json isDraft --jq '.isDraft' | grep -qx true
+          gh release upload v0.2.249 stage/*
